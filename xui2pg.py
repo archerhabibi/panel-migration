@@ -322,6 +322,8 @@ def apply(args):
             if failed >= 3 and not ok:
                 die("first users all failed, stopping")
     print(f"done: {ok} ok, {failed} failed")
+    if failed:
+        sys.exit(1)
 
 
 def verify(args):
@@ -346,7 +348,9 @@ def verify(args):
         wrong = [n for n, ok in (
             ("used", int(used) >= p["used"]), ("limit", int(limit) == p["total"]),
             ("expire", abs(int(expire) - max(p["expiry"], 0) // 1000) <= 1),
-            ("status", stat == status[p["cat"]]), ("uuid", uuid.lower() == p["uuid"].lower()),
+            ("status", stat == status[p["cat"]]
+             # ran out of data first and expired later: PasarGuard keeps it "limited"
+             or (stat == "limited" and p["total"] > 0 and p["used"] >= p["total"])), ("uuid", uuid.lower() == p["uuid"].lower()),
             ("owner", owner == args.owner), ("groups", int(ngroups) == int(p["keep"]))) if not ok]
         if wrong:
             bad += 1

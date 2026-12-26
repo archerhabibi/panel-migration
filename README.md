@@ -1,10 +1,12 @@
 # panel-migration
 
-انتقال کاربران 3x-ui (سنایی) به PasarGuard، با حفظ لینک اشتراک قدیمی.
+انتقال کاربران 3x-ui (سنایی) به PasarGuard با حفظ لینک اشتراک قدیمی، و انتقال ربات میرزا به Melorin.
 
 ## فایل‌ها
 
 - `xui2pg.py`: انتقال کلاینت‌ها (`plan`، `apply`، `verify`، `rollback`).
+- `mirza2melorin.py`: کاربران، موجودی و سرویس‌های میرزا به Melorin (`plan`، `apply`، `verify`).
+- `migrate_all.sh`: هر دو انتقال به ترتیب.
 - `sub_bridge.py`: لینک‌های قدیمی `/subs/<subId>` و `/sub/<subId>` را از PasarGuard جواب می‌دهد.
 
 ## اجرا
@@ -40,11 +42,29 @@ python3 sub_bridge.py --port 1010 --cert fullchain.pem --key privkey.pem
 - نام تکراری یا ناسازگار عدد می‌گیرد و کاربر موجود بازنویسی نمی‌شود.
 - پیش از `apply` از دیتابیس PasarGuard بکاپ گرفته می‌شود.
 
+## میرزا ← Melorin
+
+بعد از `xui2pg.py apply` اجرا می‌شود.
+
+```bash
+M=/path/to/mirza_backup.sql
+python3 mirza2melorin.py plan   --mirza $M --resellers user1,user2
+python3 mirza2melorin.py apply  --mirza $M --resellers user1,user2
+python3 mirza2melorin.py verify --mirza $M --resellers user1,user2
+./migrate_all.sh plan /path/to/xui.dump $M user1,user2
+```
+
+- موجودی به‌صورت یک تراکنش «موجودی اولیه» ثبت می‌شود و اجرای دوباره آن را تکرار نمی‌کند.
+- سرویس‌ها سفارش `manual` با مبلغ صفر می‌شوند و در گزارش فروش نمی‌آیند.
+- سرویس‌های نماینده تا ساخته شدن فروشگاهش (با ربات و دامنه‌ی خودش) وصل نمی‌شوند. بعد از آن `apply` را دوباره اجرا کنید.
+- **حالت پیش‌فرض برای تست است:** سرویس کسی که ربات می‌تواند به او پیام بدهد (به‌جز مدیر کل) وصل نمی‌شود و یادآورها خاموش می‌شوند. برای انتقال واقعی `--live` (یا `LIVE=1`) بدهید.
+- `rollback` ندارد. پیش از هر `apply` از دیتابیس Melorin بکاپ گرفته می‌شود.
+- پیش از عوض کردن توکن ربات بعد از یک تست، بکاپ پیش از تست را برگردانید تا پیام‌های مانده در صف به کاربران نرسد.
+
 ## وضعیت
 
-- تست‌شده: بکاپ `pg_dump` از 3x-ui 3.7.0 (`verify` بدون اختلاف).
-- تست‌نشده: بکاپ SQLite، ساختار 3x-ui 2.x، `rollback`، اجرای واسط با SSL.
-- هنوز نوشته نشده: اسکریپت میرزا ← ملورین و اسکریپت ترکیبی.
+- تست‌شده: `xui2pg.py` (`apply` و `verify`) با بکاپ `pg_dump` از 3x-ui 3.7.0؛ `mirza2melorin.py` (`apply`، `verify`، اجرای دوباره) با Melorin 0.5.0؛ `migrate_all.sh verify`.
+- تست‌نشده: `migrate_all.sh apply`، وصل کردن سرویس نمایندگان، `--live`، `rollback`، بکاپ SQLite، ساختار 3x-ui 2.x، واسط با SSL.
 
 ## هشدار
 
