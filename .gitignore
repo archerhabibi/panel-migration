@@ -1,0 +1,9 @@
+pg.env
+*.env
+state.json*
+backups/
+*.dump
+*.sql
+*.db*
+*.log
+__pycache__/
