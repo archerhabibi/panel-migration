@@ -9,6 +9,8 @@ Run it after xui2pg.py: services are linked to the PasarGuard users that script 
 --resellers: Telegram usernames whose services belong to their own reseller store. Until such a
 store exists in Melorin those services are left unassigned; run apply again afterwards.
 --only: restrict to these Telegram usernames (for a test run).
+--reseller-bots FILE: JSON {"telegram_username": "bot token"}; creates the missing reseller stores
+(no domain and no debt limit; an admin can set both later). These usernames count as --resellers.
 
 Test-safe by default: reminders only come from linked services, so the services of anyone Melorin's
 bot can message (except super admins) are held back. Use --live for the real cut-over.
@@ -121,10 +123,14 @@ def host():
     ap.add_argument("--mirza", required=True)
     ap.add_argument("--resellers")
     ap.add_argument("--only")
+    ap.add_argument("--reseller-bots")
     ap.add_argument("--live", action="store_true", help="link everything; users may get reminders")
     args = ap.parse_args()
     payload = build_payload(args)
     payload["live"] = args.live
+    bots = json.load(open(args.reseller_bots)) if args.reseller_bots else {}
+    payload["bots"] = {name.lstrip("@").lower(): token for name, token in bots.items()}
+    payload["resellers"] = sorted(set(payload["resellers"]) | set(payload["bots"]))
     cid = subprocess.run(["docker", "compose", "ps", "-q", "api"], cwd=MELORIN_DIR, capture_output=True,
                          encoding="utf-8", check=True).stdout.strip()
     if not cid:
@@ -142,14 +148,20 @@ async def inside(cmd, p):
     from sqlalchemy import func, select
 
     from melorin import models  # noqa: F401  (registers the mappers)
+    from melorin.core import audit
+    from melorin.core.brand import normalize_store_name
     from melorin.core.config import get_settings
-    from melorin.core.crypto import decrypt
+    from melorin.core.crypto import decrypt, encrypt
     from melorin.core.db import session_factory
     from melorin.core.deps import main_store
     from melorin.core.errors import AppError
+    from melorin.domain.timeutil import utcnow
+    from melorin.modules.panelops import panel_admins
+    from melorin.modules.reseller import identity
+    from melorin.modules.reseller.provisioning import create_reseller_store
     from melorin.kernel.models.catalog import Product
     from melorin.kernel.models.identity import Identity, User
-    from melorin.kernel.models.stores import Store, StoreMembership
+    from melorin.kernel.models.stores import ResellerApplication, Store, StoreMembership
     from melorin.kernel.models.vpn import Panel, PanelAdmin, PanelOrphan, Server, VpnAccount
     from melorin.kernel.models.wallet import LedgerEntry
     from melorin.modules.identity.service import find_identity, get_or_create_user_for_identity
@@ -217,6 +229,46 @@ async def inside(cmd, p):
                     problems.append(f"balance of {u['tg']} not imported")
             elif u["balance"] < 0:
                 problems.append(f"negative balance not imported: {u['tg']}")
+
+    # ---- reseller stores for the given bot tokens, through Melorin's own creation function
+    for name, raw in p["bots"].items():
+        u = next((x for x in p["users"] if (x["username"] or "").lower() == name), None)
+        if not u or u["tg"] not in owners:
+            problems.append(f"{name}: no Melorin user for this reseller yet")
+            continue
+        async with factory() as s:
+            uid = owners[u["tg"]]
+            if await s.scalar(select(Store.id).where(
+                    Store.kind == "reseller", Store.parent_store_id == main.id, Store.owner_user_id == uid)):
+                continue
+            try:
+                token, bot_key = identity.parse_bot_token(raw)
+                username = await identity.verify_bot(token)
+                if not username:
+                    problems.append(f"{name}: Telegram did not confirm the bot, try again")
+                    continue
+                await identity.ensure_identity_free(s, domain="", bot_key=bot_key, bot_username=username)
+            except AppError as e:
+                problems.append(f"{name}: bot refused ({e.code})")
+                continue
+            if cmd != "apply":
+                print(f"reseller {name}: a store with bot @{username} would be created")
+                continue
+            app = ResellerApplication(
+                user_id=uid, target_store_id=main.id, store_name=normalize_store_name(u["username"]),
+                message="Mirza migration", status="approved", reviewed_by=admin_id, reviewed_at=utcnow(),
+                bot_key=bot_key, bot_username=username, bot_verified=True, approved_debt_limit=0)
+            s.add(app)
+            await s.flush()
+            await create_reseller_store(s, app, await s.get(Store, main.id), token_enc=encrypt(token), debt_limit=0)
+            audit.record(s, "reseller.application_reviewed", actor_id=admin_id, actor_type="admin",
+                         entity_type="reseller_application", entity_id=app.id,
+                         data={"approve": True, "status": "approved", "source": "mirza migration"})
+            await s.commit()
+            print(f"reseller {name}: store created with bot @{username}")
+    if cmd == "apply" and p["bots"]:   # create their operator admins on the panel now, not at the next worker tick
+        async with factory() as s:
+            print("panel admins:", await panel_admins.sync_all(s, panel=await s.get(Panel, panel_id)))
 
     # ---- resellers
     resellers = {}  # tg -> (username, reseller store id or None)

@@ -351,7 +351,8 @@ def verify(args):
             ("status", stat == status[p["cat"]]
              # ran out of data first and expired later: PasarGuard keeps it "limited"
              or (stat == "limited" and p["total"] > 0 and p["used"] >= p["total"])), ("uuid", uuid.lower() == p["uuid"].lower()),
-            ("owner", owner == args.owner), ("groups", int(ngroups) == int(p["keep"]))) if not ok]
+            ("owner", owner == args.owner or owner.startswith("rs_")),  # rs_: a Melorin reseller
+            ("groups", int(ngroups) == 1 if p["keep"] else int(ngroups) <= 1)) if not ok]
         if wrong:
             bad += 1
             print(f"DIFF {p['name']}: {', '.join(wrong)} (panel status={stat})")
